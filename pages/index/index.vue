@@ -28,27 +28,27 @@
 				<my-index-card></my-index-card>
 			</view>
 			<!-- 今日预约座位灯光控制 -->
-			<view v-if="todayBooking" class="today-light-card">
+			<view v-for="booking in todayBookings" :key="booking.seatId" class="today-light-card">
 				<view class="today-light-left">
 					<view class="today-light-title">
 						<u-icon name="server-man" color="#35a5ed" size="34"></u-icon>
-						<u-text :bold="true" size="30" color="#333" text="今日预约" style="margin-left: 10rpx;" />
+						<u-text :bold="true" size="30" color="#333" :text="booking.seatNum != null ? booking.seatNum + '号座灯光' : '座位灯光'" style="margin-left: 10rpx;" />
 					</view>
-					<view style="margin-top: 8rpx;">
-						<u-text size="26" color="#666" :text="'座位：' + (todayBooking.seatNum ? todayBooking.seatNum + ' 号' : '未选座位')" />
+					<view v-if="bookingLocation(booking)" style="margin-top: 8rpx;">
+						<u-text size="24" color="#666" :text="bookingLocation(booking)" />
 					</view>
-					<view style="margin-top: 4rpx;" v-if="todayBooking.checkInTime">
-						<u-text size="24" color="#4facfe" :text="'已签到：' + fmtTime(todayBooking.checkInTime)" />
+					<view style="margin-top: 4rpx;" v-if="booking.checkInTime">
+						<u-text size="24" color="#4facfe" :text="'已签到：' + fmtTime(booking.checkInTime)" />
 					</view>
-					<view v-if="todayBooking.bookingEndTime" style="margin-top: 6rpx;">
-						<u-text size="24" color="#b96a39" :text="todayBooking.startOnLight && !todayBooking.checkInTime ? '尚未计时 · 开灯成功起连续体验2小时' : ('本次使用至 ' + todayBooking.bookingEndTime)" />
+					<view v-if="booking.bookingEndTime" style="margin-top: 6rpx;">
+						<u-text size="24" color="#b96a39" :text="booking.startOnLight && !booking.checkInTime ? '尚未计时 · 开灯成功起连续体验2小时' : ('本次使用至 ' + booking.bookingEndTime)" />
 					</view>
 				</view>
 				<view class="today-light-right">
 					<u-button size="small" type="primary" color="#35a5ed" shape="circle"
-						:loading="lightLoading === 'on'" @click="lightOn" text="开灯" />
+						:loading="lightLoading[booking.seatId] === 'on'" :disabled="!!lightLoading[booking.seatId]" @click="setSeatPower(booking, true)" text="开灯" />
 					<u-button size="small" type="default" shape="circle"
-						:loading="lightLoading === 'off'" @click="lightOff" text="关灯" style="margin-left: 16rpx;" />
+						:loading="lightLoading[booking.seatId] === 'off'" :disabled="!!lightLoading[booking.seatId]" @click="setSeatPower(booking, false)" text="关灯" style="margin-left: 16rpx;" />
 				</view>
 			</view>
 			<!--
@@ -58,7 +58,7 @@
 				现场把设备协议改成标准协议并重启, 或加装开门继电器并配好 studyroom.door.open-url 后,
 				后端开关一开, 按钮自动出现 —— 无需重新上传小程序。
 			-->
-			<view v-if="todayBooking && doorOpenEnabled" class="door-open-card">
+			<view v-if="todayBookings.length > 0 && doorOpenEnabled" class="door-open-card">
 				<view class="door-open-left">
 					<u-icon name="home" color="#19be6b" size="34"></u-icon>
 					<view style="margin-left: 12rpx;">
@@ -174,7 +174,7 @@
 	} from '@/config/api.js'
 	import { judgeDeviceResult } from '@/utils/device-result.js'
 	import { isCardUsable, isCardUnused, cardRemainDays, cardDate } from '@/utils/card-usable.js'
-	import { timedBookingActive } from '@/utils/timed-booking.js'
+	import { timedBookingActive, beijingParts } from '@/utils/timed-booking.js'
 	import { isLoggedIn } from '@/utils/auth.js'
 	import { storeWifi } from '@/config/store-wifi.js'
 	import { hasValidStoreWifiCard } from '@/utils/store-wifi.js'
@@ -187,8 +187,8 @@ import { runUserGuide } from '@/utils/user-guide.js'
 				swiperList: [],
 				show: false,
 				storeList: [],
-				todayBooking: null,
-				lightLoading: '',
+				todayBookings: [],
+				lightLoading: {},
 			// 一键开门(仅当天有有效预约时可点; 后端也会再校验一次)
 			doorLoading: false,
 			// 一键开门是否可用(后端开关)。本机设备是"时之盾"私有协议(protocolVersion=0),
@@ -387,7 +387,9 @@ import { runUserGuide } from '@/utils/user-guide.js'
 				this._myCardsRequest = null
 				this.storeWifiAvailable = false
 				this.myCards = []
-				this.todayBooking = null
+				this._todayBookingRequest = null
+				this.todayBookings = []
+				this.lightLoading = {}
 				this.doorOpenEnabled = false
 				// 余额/卡券还留在 vuex 与缓存里, 一并复位, 免得其它页面读到上一个账号的数据
 				try {
@@ -437,39 +439,45 @@ import { runUserGuide } from '@/utils/user-guide.js'
 					}
 				}
 			},
-			// 加载今天待使用的预约(用于主页开灯按钮)
+			// 按座位汇总当天可用的预约，支持一个账号同时控制多座。
+			setTodayBookings(list) {
+				const seats = {}
+				;(Array.isArray(list) ? list : []).forEach(booking => {
+					if (booking && booking.seatId) seats[String(booking.seatId)] = booking
+				})
+				this.todayBookings = Object.keys(seats).map(key => seats[key]).sort((left, right) => {
+					const difference = Number(left.seatNum || 0) - Number(right.seatNum || 0)
+					return difference || String(left.seatId).localeCompare(String(right.seatId))
+				})
+			},
+			bookingLocation(booking) {
+				const room = this.storeList.find(item => String(item.roomId) === String(booking.roomId))
+				return [booking.roomName || (room && room.roomName), booking.areaName].filter(Boolean).join(' · ')
+			},
 			async loadTodayBooking() {
-				// 用"今日座位"接口: 覆盖周卡/月卡锁座期(锁座期间每天显示灯控按钮) + 今日预约
+				const request = myTodaySeat({ custom: { auth: true, catch: true, toast: false } })
+				this._todayBookingRequest = request
 				try {
-					const res = await myTodaySeat({ custom: { auth: true, catch: true, toast: false } })
-					const list = (res && res.data) ? res.data : []
-					if (list && list.length > 0) {
-						this.todayBooking = list[0]
-					} else {
-						this.todayBooking = null
-					}
-				} catch (e) {
-					// 接口不可用回退旧逻辑(按天预约当天)
+					const response = await request
+					if (this._todayBookingRequest !== request || !isLoggedIn()) return
+					this.setTodayBookings(response && response.data)
+				} catch (error) {
+					if (this._todayBookingRequest !== request || !isLoggedIn()) return
 					try {
-						const { data: list2 } = await uni.$u.http.get('/api/wx/daily/record', {
+						const { data } = await uni.$u.http.get('/api/wx/daily/record', {
 							custom: { auth: true, catch: true, toast: false }
 						})
-						var d = new Date()
-						var pad = function(n) { return n < 10 ? '0' + n : '' + n }
-						var today = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
-						var arr = list2 || []
-						var found = null
-						for (var i = 0; i < arr.length; i++) {
-							var it = arr[i]
-							if (it.seatId && (it.bookingStartTime ? timedBookingActive(it) :
-								(it.status === 0 && String(it.consumptionDate || '').indexOf(today) === 0))) {
-								found = it
-								break
-							}
-						}
-						this.todayBooking = found
-					} catch (e2) {
-						this.todayBooking = null
+						if (this._todayBookingRequest !== request || !isLoggedIn()) return
+						const today = beijingParts().day
+						const records = (Array.isArray(data) ? data : []).filter(booking => {
+							if (!booking.seatId) return false
+							if (booking.bookingStartTime) return timedBookingActive(booking)
+							return (Number(booking.status) === 0 || Number(booking.status) === 1)
+								&& String(booking.consumptionDate || '').indexOf(today) === 0
+						})
+						this.setTodayBookings(records)
+					} catch (fallbackError) {
+						if (this._todayBookingRequest === request && isLoggedIn()) this.todayBookings = []
 					}
 				}
 			},
@@ -479,20 +487,25 @@ import { runUserGuide } from '@/utils/user-guide.js'
 				const pad = function(n) { return n < 10 ? '0' + n : '' + n }
 				return pad(dt.getHours()) + ':' + pad(dt.getMinutes()) + ':' + pad(dt.getSeconds())
 			},
-			async lightOn() {
-				if (!this.todayBooking) return
-				this.lightLoading = 'on'
+			async setSeatPower(booking, turnOn) {
+				if (!booking || !this.todayBookings.some(item => String(item.seatId) === String(booking.seatId))) return
+				const seatId = String(booking.seatId)
+				const loading = this.lightLoading
+				if (loading[seatId]) return
+				this.$set(loading, seatId, turnOn ? 'on' : 'off')
 				try {
-					const res = await seatPowerOn({ seatId: this.todayBooking.seatId }, { custom: { auth: true, catch: true } })
-					const r = judgeDeviceResult(res, '座位灯已开启')
-					uni.$u.toast(r.msg)
-					if (r.ok) {
-						this.loadTodayBooking()
+					const control = turnOn ? seatPowerOn : seatPowerOff
+					const response = await control({ seatId: booking.seatId }, { custom: { auth: true, catch: true } })
+					if (this.lightLoading !== loading || !isLoggedIn()) return
+					const result = judgeDeviceResult(response, turnOn ? '座位灯已开启' : '座位灯已关闭')
+					uni.$u.toast(result.msg)
+					if (result.ok && turnOn) await this.loadTodayBooking()
+				} catch (error) {
+					if (this.lightLoading === loading && isLoggedIn()) {
+						uni.$u.toast((error && error.msg) || (turnOn ? '开灯失败，请稍后再试' : '关灯失败，请稍后再试'))
 					}
-				} catch (e) {
-					uni.$u.toast((e && e.msg) || '开灯失败，请稍后再试')
 				} finally {
-					this.lightLoading = ''
+					if (this.lightLoading === loading) this.$delete(loading, seatId)
 				}
 			},
 			/**
@@ -531,19 +544,6 @@ import { runUserGuide } from '@/utils/user-guide.js'
 					uni.$u.toast((e && e.msg) || '开门失败，请到门口刷脸或联系工作人员')
 				} finally {
 					this.doorLoading = false
-				}
-			},
-			async lightOff() {
-				if (!this.todayBooking) return
-				this.lightLoading = 'off'
-				try {
-					const res = await seatPowerOff({ seatId: this.todayBooking.seatId }, { custom: { auth: true, catch: true } })
-					const r = judgeDeviceResult(res, '座位灯已关闭')
-					uni.$u.toast(r.msg)
-				} catch (e) {
-					uni.$u.toast((e && e.msg) || '关灯失败，请稍后再试')
-				} finally {
-					this.lightLoading = ''
 				}
 			},
 			// 加载我的周期卡(周卡/月卡)信息: 开卡日期/到期日期/锁座状态
@@ -855,6 +855,7 @@ import { runUserGuide } from '@/utils/user-guide.js'
 
 	.today-light-left {
 		flex: 1;
+		min-width: 0;
 	}
 
 	.today-light-title {
@@ -864,6 +865,7 @@ import { runUserGuide } from '@/utils/user-guide.js'
 
 	.today-light-right {
 		display: flex;
+		flex-shrink: 0;
 		align-items: center;
 		margin-left: 20rpx;
 	}
