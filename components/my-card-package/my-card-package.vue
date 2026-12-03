@@ -92,6 +92,7 @@
 <script>
 	import { cardWindowText, cardWindow, cardRemainDays, cardLeaveInfo, isLongTermCard, isCycleCard, isCardExpired, isTimedCard, isTrialCard } from '@/utils/card-usable.js'
 	import { cardLeave, cardUnlock } from '@/config/api.js'
+	import { responseMessage } from '@/utils/response-message.js'
 	export default {
 		name: "my-card-package",
 		props: {
@@ -331,8 +332,8 @@
 						that.leaving = true
 						cardLeave({ cardUserId: cur.id }, { custom: { auth: true, catch: true } })
 							.then((r) => {
-								// R.ok(msg) 时 data 是字符串消息
-								const msg = (typeof r.data === 'string' && r.data) || (r && r.msg) || '已释放座位，剩余天数已冻结'
+								// 兼容字符串 data 与历史响应中的 msg
+								const msg = responseMessage(r, '已释放座位，剩余天数已冻结')
 								uni.showModal({
 									title: '请假成功',
 									content: msg,
@@ -375,7 +376,7 @@
 						that.unlocking = true
 						cardUnlock({ cardUserId: cur.id }, { custom: { auth: true, catch: true } })
 							.then((r) => {
-								const msg = (typeof r.data === 'string' && r.data) || (r && r.msg) || '已取消锁座，座位已释放'
+								const msg = responseMessage(r, '已取消锁座，座位已释放')
 								uni.showModal({
 									title: '取消成功',
 									content: msg,

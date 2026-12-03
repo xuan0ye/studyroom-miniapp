@@ -60,6 +60,7 @@
 	import { judgeDeviceResult } from '@/utils/device-result.js'
 	import { cardDate } from '@/utils/card-usable.js'
 	import { timedBookingActive } from '@/utils/timed-booking.js'
+	import { responseMessage } from '@/utils/response-message.js'
 	export default {
 		data() {
 			return {
@@ -120,6 +121,7 @@
 					return '该预约已不可取消，如需帮助请联系客服'
 				},
 			cancelBooking(item) {
+				if (this.cancelLoading) return
 				// 取消仅作废当日预约; 平台不做在线退款, 需要退款请联系客服办理
 				uni.showModal({
 					title: '取消预约',
@@ -127,14 +129,14 @@
 					confirmText: '确定取消',
 					confirmColor: '#e64340',
 					success: async (res) => {
-						if (!res.confirm) return
+						if (!res.confirm || this.cancelLoading) return
 						this.cancelLoading = item.id
 						try {
 							const r = await cancelBooking({ id: item.id }, { custom: { auth: true, catch: true } })
-							uni.$u.toast((r && r.data) || '已取消预约')
+							uni.$u.toast(responseMessage(r, '已取消预约'))
 							this.loadRecords()
 						} catch (e) {
-							uni.$u.toast((e && e.msg) || '取消失败，请稍后再试')
+							uni.$u.toast(responseMessage(e, '取消失败，请稍后再试'))
 						} finally {
 							this.cancelLoading = ''
 						}
